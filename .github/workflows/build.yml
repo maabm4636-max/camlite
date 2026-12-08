@@ -2,7 +2,7 @@ name: Build CamLite
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -19,48 +19,31 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Show files
-        run: find . -type f -not -path './.git/*'
-
       - name: Build APK
-        shell: bash
         run: |
           set -ex
-          mkdir -p build/src build/obj
-
-          find . -name '*.java' -not -path './build/*' -print0 | while IFS= read -r -d '' f; do
-            if grep -q 'public class MainActivity' "$f"; then
-              cp "$f" build/src/MainActivity.java
-            elif grep -q 'public class ClipsActivity' "$f"; then
-              cp "$f" build/src/ClipsActivity.java
-            else
-              cp "$f" build/src/Core.java
-            fi
-          done
-
-          M="$(find . -iname 'androidmanifest*.xml' -not -path './build/*' | head -n 1)"
-          cp "$M" build/AndroidManifest.xml
-
-          ls -l build/src build/AndroidManifest.xml
-
+          mkdir -p build/obj
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -n 1)"
           PLAT="$(ls "$SDK/platforms" | grep -E '^android-[0-9]+$' | sort -V | tail -n 1)"
           JAR="$SDK/platforms/$PLAT/android.jar"
-
-          javac --release 8 -Xlint:-options -cp "$JAR" -d build/obj build/src/*.java
+          
+          # البحث عن ملفات الجافا في أي مكان
+          javac --release 8 -cp "$JAR" -d build/obj $(find . -name "*.java" -not -path "./build/*")
+          
           "$BT/d8" --lib "$JAR" --min-api 21 --output build $(find build/obj -name '*.class')
-          "$BT/aapt2" link -o build/unsigned.apk -I "$JAR" --manifest build/AndroidManifest.xml --min-sdk-version 21 --target-sdk-version 33
+          
+          # البحث عن المانيفست
+          MANIFEST=$(find . -name "AndroidManifest.xml" -not -path "./build/*" | head -n 1)
+          "$BT/aapt2" link -o build/unsigned.apk -I "$JAR" --manifest "$MANIFEST" --min-sdk-version 21 --target-sdk-version 33
+          
           (cd build && zip -q unsigned.apk classes.dex)
           "$BT/zipalign" -p -f 4 build/unsigned.apk build/aligned.apk
-
-          KS="$(find . -name 'debug*.keystore' -not -path './build/*' | head -n 1)"
-          if [ -z "$KS" ]; then
-            KS=build/debug.keystore
-            keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
-              -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Debug"
-          fi
-          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+          
+          keytool -genkeypair -keystore build/debug.keystore -storepass android -keypass android \
+            -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Debug"
+            
+          "$BT/apksigner" sign --ks build/debug.keystore --ks-pass pass:android --key-pass pass:android \
             --out camlite.apk build/aligned.apk
           ls -l camlite.apk
 
@@ -68,10 +51,3 @@ jobs:
         with:
           name: camlite-apk
           path: camlite.apk
-
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "camlite-${{ github.run_number }}" camlite.apk \
-            --title "CamLite ${{ github.run_number }}" --notes "Debug build"
